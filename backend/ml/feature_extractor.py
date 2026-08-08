@@ -6,6 +6,10 @@ import tldextract
 from typing import Dict, Any, List
 from bs4 import BeautifulSoup
 
+from ml.brand_intel import BrandIntel
+from ml.homograph_engine import HomographEngine
+from ml.official_domain_intel import OfficialDomainIntel
+
 # Character probability mapping from PhiUSIIL dataset
 CHAR_PROBS = {
     'h': 0.04218, 't': 0.086288, 'p': 0.050166, 's': 0.053617, ':': 0.028414, '/': 0.068887, 
@@ -76,6 +80,7 @@ def check_brand_impersonation(part: str, registered_domain: str) -> int:
     """
     Checks if a brand keyword is present in a URL segment (subdomain/path/query)
     but the registered domain is not the official domain of that brand.
+    Also handles visual similarity and homographs for key brands.
     """
     if not part:
         return 0
@@ -84,6 +89,18 @@ def check_brand_impersonation(part: str, registered_domain: str) -> int:
         if brand in part_lower:
             if registered_domain not in domains:
                 return 1
+                
+    homograph_patterns = {
+        "google": [r"g[0oO]{2}g[l1i]e", r"go0gle", r"g0ogle"],
+        "paypal": [r"payp[a41]l", r"paypa1"],
+        "microsoft": [r"micr[o0]s[o0]ft"],
+        "apple": [r"app[l1]e"]
+    }
+    for brand, patterns in homograph_patterns.items():
+        for pat in patterns:
+            if re.search(pat, part_lower):
+                if registered_domain not in BRAND_DOMAINS.get(brand, []):
+                    return 1
     return 0
 
 def check_redirect_parameter(query: str, registered_domain: str) -> int:
@@ -220,15 +237,22 @@ def extract_url_features(url: str) -> Dict[str, Any]:
     tld_length = len(tld)
     tld_legitimate_prob = TLD_LEGIT_PROBS.get(tld, 0.001)
     
-    # Subdomain brand lookalike check
-    brand_impersonation_in_subdomain = check_brand_impersonation(subdomain_for_count, registered_domain)
+    # Reusable Brand Intelligence Layer Checks
+    brand_res = BrandIntel.analyze_url(url)
+    brand_impersonation_in_subdomain = 1 if brand_res["brand_impersonation_in_subdomain"] else 0
+    brand_impersonation_in_domain = 1 if brand_res["brand_impersonation_in_domain"] else 0
     
-    # Brand impersonation in domain name
-    brand_impersonation_in_domain = check_brand_impersonation(domain_name, registered_domain)
     # Phishing keyword in domain name
     phishing_keyword_in_domain = 1 if any(kw in domain_name for kw in PHISHING_KEYWORDS) else 0
     # Hyphen count in domain
     domain_hyphen_count = clean_dom.count('-')
+    
+    # Homograph Engine Unicode-aware Checks
+    homo_res = HomographEngine.analyze_domain(hostname)
+    homograph_detected = 1 if homo_res["homograph_detected"] else 0
+    mixed_script = 1 if homo_res["mixed_script"] else 0
+    punycode_detected = 1 if homo_res["punycode_detected"] else 0
+    confusable_similarity = homo_res["confusable_similarity"]
     
     # Path extraction
     path_part = parsed_url.path
@@ -244,8 +268,24 @@ def extract_url_features(url: str) -> Dict[str, Any]:
     
     # Context-aware credential/brand check in Path
     credential_keywords = {'login', 'signin', 'password', 'passwd', 'credential', 'user', 'username', 'email', 'auth', 'verify', 'payment', 'account', 'security', 'checkout'}
-    credential_keyword_in_path = 1 if any(cw in path_part.lower() for cw in credential_keywords) else 0
-    brand_keyword_in_path = check_brand_impersonation(path_part, registered_domain)
+
+    # Official Domain Intelligence — called once, used in multiple features
+    official_res = OfficialDomainIntel.analyze(url)
+    is_official_domain       = 1 if official_res["is_official_domain"]       else 0
+    official_domain_match    = 1 if official_res["official_domain_match"]    else 0
+    official_subdomain_match = 1 if official_res["official_subdomain_match"] else 0
+    auth_path_on_official    = 1 if official_res["official_domain_match"] and any(
+        path_part.lower().startswith(ap) or f"{ap}/" in path_part.lower()
+        for ap in ["/login","/signin","/sign-in","/auth","/oauth","/verify",
+                   "/account","/accounts","/password","/forgot","/reset",
+                   "/2fa","/security","/checkout","/payment"]
+    ) else 0
+
+    # credential_keyword_in_path: MUST be suppressed when the domain is official.
+    # /login on github.com is NORMAL; /login on evil.xyz is suspicious.
+    raw_cred_in_path = 1 if any(cw in path_part.lower() for cw in credential_keywords) else 0
+    credential_keyword_in_path = 0 if auth_path_on_official else raw_cred_in_path
+    brand_keyword_in_path = 1 if brand_res["brand_keyword_in_path"] else 0
     
     # Query extraction
     query_part = parsed_url.query
@@ -260,7 +300,7 @@ def extract_url_features(url: str) -> Dict[str, Any]:
     redirect_parameter_in_query = check_redirect_parameter(query_part, registered_domain)
     external_url_parameter_in_query = check_external_url_parameter(query_part, registered_domain)
     credential_parameter_in_query = check_credential_parameter(query_part)
-    brand_keyword_in_query = check_brand_impersonation(query_part, registered_domain)
+    brand_keyword_in_query = 1 if brand_res["brand_keyword_in_query"] else 0
     
     is_https = 1 if norm_url.startswith("https://") else 0
 
@@ -280,12 +320,19 @@ def extract_url_features(url: str) -> Dict[str, Any]:
         "domain_has_hyphen": domain_has_hyphen,
         "domain_has_digits": domain_has_digits,
         "tld_length": tld_length,
-        "tld_legitimate_prob": tld_legitimate_prob,
         "brand_impersonation_in_subdomain": brand_impersonation_in_subdomain,
         "phishing_keyword_in_domain": phishing_keyword_in_domain,
         "brand_impersonation_in_domain": brand_impersonation_in_domain,
         "domain_hyphen_count": domain_hyphen_count,
-        
+        "homograph_detected": homograph_detected,
+        "mixed_script": mixed_script,
+        "punycode_detected": punycode_detected,
+        "confusable_similarity": confusable_similarity,
+        "is_official_domain":        is_official_domain,
+        "official_domain_match":     official_domain_match,
+        "official_subdomain_match":  official_subdomain_match,
+        "auth_path_on_official_domain": auth_path_on_official,
+
         # 2. PATH Features
         "path_length": path_length,
         "path_depth": path_depth,

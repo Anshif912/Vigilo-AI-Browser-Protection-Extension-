@@ -18,11 +18,18 @@ DOMAIN_FEATURES: List[str] = [
     "domain_has_hyphen",
     "domain_has_digits",
     "tld_length",
-    "tld_legitimate_prob",
     "brand_impersonation_in_subdomain",
     "phishing_keyword_in_domain",
     "brand_impersonation_in_domain",
-    "domain_hyphen_count"
+    "domain_hyphen_count",
+    "homograph_detected",
+    "mixed_script",
+    "punycode_detected",
+    "confusable_similarity",
+    "is_official_domain",
+    "official_domain_match",
+    "official_subdomain_match",
+    "auth_path_on_official_domain"
 ]
 
 # 2. Independent Path Features
@@ -101,7 +108,7 @@ TLD_CATEGORIES = [
 
 def get_feature_schema_metadata() -> Dict[str, Any]:
     return {
-        "version": "4.2.0",
+        "version": "4.3.2",
         "domain_features": DOMAIN_FEATURES,
         "path_features": PATH_FEATURES,
         "query_features": QUERY_FEATURES,
@@ -114,9 +121,10 @@ def get_feature_schema_metadata() -> Dict[str, Any]:
         "description": "Canonical separated features for VIGILO ML Phishing Classifier"
     }
 
-def save_schema_to_json(target_dir: str):
+def save_schema_to_json(target_dir: str, threshold: float = 0.25):
     os.makedirs(target_dir, exist_ok=True)
     meta = get_feature_schema_metadata()
+    meta["threshold"] = threshold
     path = os.path.join(target_dir, "feature_schema.json")
     with open(path, "w") as f:
         json.dump(meta, f, indent=2)

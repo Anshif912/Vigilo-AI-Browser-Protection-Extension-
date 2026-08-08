@@ -59,6 +59,8 @@ class MLAnalyzeResponse(BaseModel):
     phishing_probability: float = Field(..., description="Raw probability score of phishing risk (0.0 to 1.0)")
     features_extracted: Dict[str, Any] = Field(..., description="The features extracted from the URL and HTML")
     top_features: List[FeatureExplanation] = Field(..., description="Explanation list containing top features driving prediction")
+    decision_state: Optional[str] = Field("UNVERIFIED", description="VIGILO v4.3 decision state")
+    block_decision: Optional[int] = Field(0, description="VIGILO v4.3 block decision (0 or 1)")
 
 @router.post("", response_model=MLAnalyzeResponse)
 def analyze_url_ml(request: MLAnalyzeRequest) -> MLAnalyzeResponse:
@@ -116,14 +118,66 @@ def analyze_url_ml(request: MLAnalyzeRequest) -> MLAnalyzeResponse:
             ]
             top_explanations = sorted(feat_imp_pairs, key=lambda x: x["importance"], reverse=True)[:3]
             
+        # VIGILO v4.3 decision states mapping helper
+        def get_decision_state_live(features: dict, p_phish: float, threshold: float = 0.5) -> dict:
+            evidence_groups = {
+                "DOMAIN": 0, "BRAND": 0, "PATH": 0, "QUERY": 0, "ML": 1 if p_phish >= threshold else 0
+            }
+            if features.get("domain_hyphen_count", 0) >= 3:
+                evidence_groups["DOMAIN"] = 1
+            if features.get("is_domain_ip", 0) == 1:
+                evidence_groups["DOMAIN"] = 1
+            if features.get("homograph_detected", 0) == 1:
+                evidence_groups["DOMAIN"] = 1
+            if features.get("punycode_detected", 0) == 1:
+                evidence_groups["DOMAIN"] = 1
+                
+            if features.get("brand_impersonation_in_domain", 0) == 1:
+                evidence_groups["BRAND"] = 1
+            if features.get("brand_impersonation_in_subdomain", 0) == 1:
+                evidence_groups["BRAND"] = 1
+                
+            if features.get("credential_keyword_in_path", 0) == 1:
+                evidence_groups["PATH"] = 1
+            if features.get("brand_keyword_in_path", 0) == 1:
+                evidence_groups["PATH"] = 1
+                
+            if features.get("brand_keyword_in_query", 0) == 1:
+                evidence_groups["QUERY"] = 1
+            if features.get("redirect_parameter_in_query", 0) == 1:
+                evidence_groups["QUERY"] = 1
+            if features.get("external_url_parameter_in_query", 0) == 1:
+                evidence_groups["QUERY"] = 1
+                
+            independent_groups = sum(evidence_groups.values())
+            
+            if p_phish >= threshold:
+                if independent_groups >= 3:
+                    state = "CRITICAL"
+                elif independent_groups == 2:
+                    state = "HIGH_RISK"
+                else:
+                    state = "SUSPICIOUS" if p_phish >= 0.65 else "LOW_RISK"
+            else:
+                if p_phish >= 0.35 and evidence_groups["BRAND"] == 1:
+                    state = "SUSPICIOUS"
+                else:
+                    state = "SAFE"
+                    
+            block_decision = 1 if state in ["HIGH_RISK", "CRITICAL"] else 0
+            return {"state": state, "block_decision": block_decision}
+            
         prediction_label = "phishing" if phishing_probability >= 0.5 else "legitimate"
+        decision_info = get_decision_state_live(features_dict, phishing_probability, 0.35)
         
         return MLAnalyzeResponse(
             url=request.url,
             prediction=prediction_label,
             phishing_probability=phishing_probability,
             features_extracted=features_dict,
-            top_features=[FeatureExplanation(**item) for item in top_explanations]
+            top_features=[FeatureExplanation(**item) for item in top_explanations],
+            decision_state=decision_info["state"],
+            block_decision=decision_info["block_decision"]
         )
         
     except Exception as e:
