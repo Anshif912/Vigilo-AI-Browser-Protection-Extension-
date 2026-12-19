@@ -77,6 +77,11 @@ def analyze_url_ml(request: MLAnalyzeRequest) -> MLAnalyzeResponse:
         if use_dom:
             if not os.path.exists(model_full_path):
                 raise HTTPException(status_code=500, detail="ML URL+DOM model is not currently deployed.")
+            if xgb_full.get_booster().num_features() != len(ALL_FEATURES):
+                raise HTTPException(
+                    status_code=503,
+                    detail="HTML inference is unavailable because the deployed full DOM model feature schema is incompatible."
+                )
             # Extract DOM features
             dom_feats = extract_page_features(request.html, request.url)
             
@@ -180,5 +185,7 @@ def analyze_url_ml(request: MLAnalyzeRequest) -> MLAnalyzeResponse:
             block_decision=decision_info["block_decision"]
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Inference error: {str(e)}")
