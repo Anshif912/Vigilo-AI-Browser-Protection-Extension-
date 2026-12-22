@@ -7,3 +7,4 @@ pandas==3.0.3
 numpy==2.4.0
 tldextract==5.3.1
 beautifulsoup4==4.13.5
+psycopg[binary]==3.2.6
