@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 from datetime import datetime, timezone
 from typing import Dict, Any, List
@@ -11,6 +12,8 @@ from services.timeline_service import TimelineService
 from services.ioc_service import IOCService
 from services.tagging_service import TaggingService
 from repositories.evidence_repository import EvidenceRepository
+
+logger = logging.getLogger("vigilo.enrichment")
 
 def current_iso_timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -173,11 +176,21 @@ class EnrichmentPipeline:
             }
 
         except Exception as e:
-            db.rollback()
-            threat.processing_status = "FAILED"
-            threat.pipeline_stages = json.dumps(stages)
-            db.commit()
-            print(f"[Vigilo] Error in Threat Enrichment Pipeline: {e}")
+            try:
+                db.rollback()
+            except Exception:
+                logger.exception("Rollback failed in Threat Enrichment Pipeline")
+            try:
+                threat.processing_status = "FAILED"
+                threat.pipeline_stages = json.dumps(stages)
+                db.commit()
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                logger.exception("Failed to record FAILED processing_status (threat_id=%s)", getattr(threat, "id", "unknown"))
+            logger.exception("Error in Threat Enrichment Pipeline (threat_id=%s)", getattr(threat, "id", "unknown"))
             return {
                 "status": "FAILED",
                 "error": str(e)

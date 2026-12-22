@@ -5,6 +5,9 @@ import asyncio
 from typing import Dict, Any, List
 from models.response import AnalyzeResponse
 
+from ml.feature_extractor import extract_url_features
+from ml.ml_inference_service import MLInferenceService
+
 # Heuristics Pipeline Rules
 from engine.rules.rule_01_normalization import Rule01Normalization
 from engine.rules.rule_02_psl_parsing import Rule02PSLParsing
@@ -169,11 +172,9 @@ class ThreatFusionEngine:
         detected_brand = "Unrecognized Entity"
 
         if brand_signals:
-            # Sort by descending weight and choose the maximum single weight to avoid summation bloat
             brand_signals.sort(key=lambda x: x.weight, reverse=True)
             top_brand_signal = brand_signals[0]
             
-            # Check relationship context
             is_official_match = False
             for r in brand_signals:
                 if r.details and r.details.get("relationship") == "OFFICIAL":
@@ -192,7 +193,24 @@ class ThreatFusionEngine:
             elif content_intel.get("detected_brand_impersonation"):
                 detected_brand = content_intel["detected_brand_impersonation"]
 
-        # 7. Apply Legitimacy Gate (Prevents False Positives for official brand portals)
+        # Run ML Prediction using VIGILO v4.3.2 XGBoost model
+        try:
+            url_features = extract_url_features(raw_url)
+            ml_signal = MLInferenceService().predict(url_features)
+        except Exception as e:
+            print(f"[ThreatFusionEngine] ML inference failed: {e}")
+            ml_signal = {
+                "enabled": False,
+                "status": "UNAVAILABLE",
+                "model_version": "v4.3.2",
+                "phishing_probability": 0.0,
+                "prediction": "legitimate",
+                "threshold": 0.25,
+                "top_features": []
+            }
+            url_features = {}
+
+        # 7. Apply Legitimacy Gate
         is_allowlisted = registered_domain in TRUSTED_DOMAIN_ALLOWLIST or legitimacy["is_official"]
 
         rule_21_match = next((r for r in matched_rules if r.rule_id == "RULE_21"), None)
@@ -204,71 +222,138 @@ class ThreatFusionEngine:
         score_breakdown = []
         applied_matched_rules = []
 
+        # Extract features for Stage 2 Fusion decision logic
+        official_domain    = int(url_features.get("official_domain_match", 0))
+        official_subdomain = int(url_features.get("official_subdomain_match", 0))
+        auth_official      = int(url_features.get("auth_path_on_official_domain", 0))
+
+        domain_ev = 0
+        if url_features.get("is_domain_ip", 0) == 1:
+            domain_ev = 1
+        if url_features.get("punycode_detected", 0) == 1:
+            domain_ev = 1
+        if url_features.get("domain_hyphen_count", 0) >= 3:
+            domain_ev = 1
+        if url_features.get("phishing_keyword_in_domain", 0) == 1:
+            domain_ev = 1
+
+        brand_ev = 0
+        if url_features.get("brand_impersonation_in_domain", 0) == 1 and not official_domain:
+            brand_ev = 1
+        if url_features.get("brand_impersonation_in_subdomain", 0) == 1 and not official_subdomain:
+            brand_ev = 1
+
+        homograph_ev = 0
+        if url_features.get("homograph_detected", 0) == 1:
+            homograph_ev = 1
+
+        path_ev = 0
+        if url_features.get("credential_keyword_in_path", 0) == 1:
+            path_ev = 1
+        if url_features.get("brand_keyword_in_path", 0) == 1 and not official_domain:
+            path_ev = 1
+
+        query_ev = 0
+        if url_features.get("redirect_parameter_in_query", 0) == 1:
+            query_ev = 1
+        if url_features.get("external_url_parameter_in_query", 0) == 1:
+            query_ev = 1
+        if url_features.get("brand_keyword_in_query", 0) == 1 and not official_domain:
+            query_ev = 1
+
+        n_corroborating = domain_ev + brand_ev + homograph_ev + path_ev + query_ev
+
+        # Conflicting brand impersonation overrides official domain legitimacy (e.g. google.com.example.org)
+        brand_impersonation_detected = (url_features.get("brand_impersonation_in_domain", 0) == 1) or (url_features.get("brand_impersonation_in_subdomain", 0) == 1)
+        strong_contradictory = (official_domain == 1) and not brand_impersonation_detected
+
+        p_phish = ml_signal["phishing_probability"]
+        threshold = ml_signal["threshold"]
+
+        # Run Phase 13 Decision Rules
+        if strong_contradictory and auth_official:
+            state = "SAFE"
+        elif strong_contradictory and n_corroborating == 0:
+            state = "SAFE"
+        elif strong_contradictory and n_corroborating >= 1:
+            state = "SUSPICIOUS" if p_phish >= 0.50 else "SAFE"
+        else:
+            # ABSOLUTE SAFETY FLOOR & FUSION
+            if p_phish >= 0.90:
+                state = "HIGH_RISK"
+            elif p_phish >= 0.80:
+                state = "HIGH_RISK" if n_corroborating >= 1 else "SUSPICIOUS"
+            elif p_phish >= 0.50:
+                state = "HIGH_RISK" if n_corroborating >= 1 else "SUSPICIOUS"
+            elif p_phish >= 0.35:
+                if brand_ev == 1 or homograph_ev == 1 or n_corroborating >= 2:
+                    state = "HIGH_RISK"
+                else:
+                    state = "SUSPICIOUS"
+            elif p_phish >= threshold:
+                if brand_ev == 1 or homograph_ev == 1 or n_corroborating >= 2:
+                    state = "HIGH_RISK"
+                else:
+                    state = "SUSPICIOUS"
+            else:
+                if brand_ev == 1 and (p_phish >= 0.15 or n_corroborating >= 2):
+                    state = "HIGH_RISK"
+                elif homograph_ev == 1 and (p_phish >= 0.15 or n_corroborating >= 2):
+                    state = "HIGH_RISK"
+                elif n_corroborating >= 2 and p_phish >= 0.20:
+                    state = "HIGH_RISK"
+                elif n_corroborating >= 2:
+                    state = "SUSPICIOUS"
+                else:
+                    state = "SAFE"
+
+        # Elevate state based on content threat intelligence if not verified safe official domain
+        if not (strong_contradictory and auth_official) and not (strong_contradictory and n_corroborating == 0):
+            if content_intel.get("has_fake_captcha") or content_intel.get("has_malware_download"):
+                state = "HIGH_RISK"
+            elif content_intel.get("has_credential_form") or content_intel.get("has_financial_form"):
+                if state == "SAFE":
+                    state = "SUSPICIOUS"
+
+        # Overwrite legitimacy gate if allowlisted is evaluated
+        if is_allowlisted and state == "SAFE":
+            legitimacy["is_legitimate"] = True
+
+        reasoning_summary = ""
+
+        # Map to total score and final verdict fields
         if rule_21_match:
             threat_status = "Critical"
             overall_status = "Critical"
             total_score = 100
-            confidence = 98
-            confidence_level = "High"
             category = "Browser Security Warning"
             sub_category = "Upstream Security Interstitial"
             attack_type = "Browser Security Warning Interstitial"
             website_identity = rule_21_match.details.get("vendor", "Upstream Security Provider")
-            score_breakdown = [{
+            score_breakdown.append({
                 "factor": "Upstream Security Interstitial Detection",
                 "weight": 100,
                 "evidence": rule_21_match.evidence
-            }]
+            })
             reasoning_summary = "Upstream security provider has flagged this destination as deceptive or unsafe."
-        elif not dest_intel.get("reachable", True) or dest_intel.get("dns_status") in ["NXDOMAIN", "TIMEOUT", "FAILED"]:
-            # DNS Failure / Unreachable Handling
+        elif (not dest_intel.get("reachable", True) or dest_intel.get("dns_status") in ["NXDOMAIN", "TIMEOUT", "FAILED"]) and state not in ["HIGH_RISK", "CRITICAL", "SUSPICIOUS"]:
+            # DNS Failure / Unreachable Handling (for safe / low-risk sites only)
             technical_status = dest_intel.get("technical_status", "Unreachable / DNS Failure")
             connection_security = "Unable to Verify"
             reputation_status = "Unverified"
             
-            raw_score = sum(r.weight for r in matched_rules if r.rule_id not in ["RULE_03", "RULE_06", "RULE_07", "RULE_24", "RULE_29", "RULE_31", "RULE_38"]) + brand_dedup_weight + content_intel.get("threat_score", 0)
-            if raw_score >= 30:
-                threat_status = "Suspicious"
-                overall_status = "Suspicious"
-                total_score = min(raw_score, 65)
-            else:
-                threat_status = "Unknown"
-                overall_status = "UNVERIFIED"
-                total_score = 15
-
-            confidence = 70
-            confidence_level = "Medium"
+            threat_status = "Unverified"
+            overall_status = "UNVERIFIED"
+            total_score = 15
             category = "Unreachable Destination"
             sub_category = "DNS Resolution Failure"
             attack_type = "Unverified Destination"
             website_identity = "Unverified Destination"
             reasoning_summary = f"Vigilo could not resolve DNS for '{hostname}'. Destination is unreachable and cannot be verified as trustworthy."
-        elif is_allowlisted and legitimacy["is_legitimate"]:
-            # Legitimacy candidate check (Suppress false positives)
-            technical_status = "Reachable"
-            connection_security = dest_intel.get("connection_security", "HTTPS Secure")
-            reputation_status = "Clean Reputation"
-            threat_status = "Safe"
-            overall_status = "Safe"
-            total_score = 0
-            confidence = 98
-            confidence_level = "High"
-            category = "Verified Official Portal"
-            sub_category = "Verified Official Infrastructure"
-            attack_type = "Verified Official Domain"
-            website_identity = detected_brand if detected_brand != "Unrecognized Entity" else registered_domain.split(".")[0].capitalize()
-            score_breakdown = [{
-                "factor": "Official Brand Legitimacy Verification",
-                "weight": 0,
-                "evidence": f"Confirmed official platform identity for '{website_identity}' with zero deception signals."
-            }]
-            reasoning_summary = f"'{registered_domain}' is the verified official domain of {website_identity} and contains no threat evidence."
         else:
-            # 8. Score Calculation with Deduplication & Multi-Signal Gate
-            non_brand_heuristic_score = 0
+            # Build Heuristics Score Breakdown
             for r in matched_rules:
                 if r.rule_id not in ["RULE_03", "RULE_06", "RULE_07", "RULE_24", "RULE_29", "RULE_31", "RULE_38"]:
-                    non_brand_heuristic_score += r.weight
                     score_breakdown.append({
                         "factor": r.rule_name,
                         "weight": r.weight,
@@ -277,76 +362,91 @@ class ThreatFusionEngine:
                     applied_matched_rules.append(r.to_dict())
 
             if brand_dedup_weight > 0:
-                non_brand_heuristic_score += brand_dedup_weight
                 score_breakdown.append({
                     "factor": "Brand Impersonation & Similarity (Deduplicated)",
                     "weight": brand_dedup_weight,
                     "evidence": " | ".join(brand_reasons)
                 })
 
+            # Add ML prediction contribution to score breakdown
+            ml_score = int(round(p_phish * 100))
+            if ml_score > 0:
+                score_breakdown.append({
+                    "factor": "VIGILO ML Phishing Prediction (ML_STRUCTURAL_SIGNAL)",
+                    "weight": ml_score,
+                    "evidence": f"XGBoost model predicted phishing probability of {p_phish:.4f} (Threshold: {threshold})"
+                })
+
+            # Fetch DOM/Content threat signals
             content_score = content_intel.get("threat_score", 0)
-            rep_score = rep_intel.get("reputation_score", 0)
+            if content_score > 0:
+                score_breakdown.append({
+                    "factor": "DOM & Content Analysis",
+                    "weight": content_score,
+                    "evidence": " | ".join(content_intel.get("signals", []))
+                })
 
-            total_raw = non_brand_heuristic_score + content_score + rep_score
-            signal_count = len(matched_rules) + len(content_intel.get("signals", []))
-
-            # Multi-Signal Rule 25 Gate
-            # Weak isolated signals (e.g. unknown domain with hyphen, or long url) must not cause Suspicious
-            has_strong_attack_signal = any(r.rule_id in ["RULE_04", "RULE_05", "RULE_06", "RULE_07", "RULE_22", "RULE_29", "RULE_31", "RULE_38"] for r in matched_rules) or content_intel.get("has_fake_captcha") or content_intel.get("has_credential_form") or content_intel.get("has_malware_download")
-            
-            if total_raw >= 40 and not has_strong_attack_signal and signal_count < 2:
-                # Suppress to Low Risk
-                total_raw = min(total_raw, 35)
-
-            # Map total score to thresholds
-            if total_raw >= 80:
+            # Overwrite statuses from state
+            if state == "CRITICAL":
                 threat_status = "Critical"
                 overall_status = "Critical"
-                total_score = min(total_raw, 98)
-            elif total_raw >= 60:
+                total_score = max(90, min(100, int(round(p_phish * 100))))
+            elif state == "HIGH_RISK":
                 threat_status = "High Risk"
                 overall_status = "High Risk"
-                total_score = total_raw
-            elif total_raw >= 40:
+                total_score = max(75, min(89, int(round(p_phish * 100))))
+            elif state == "SUSPICIOUS":
                 threat_status = "Suspicious"
                 overall_status = "Suspicious"
-                total_score = total_raw
-            elif total_raw >= 20:
-                threat_status = "Low Risk"
-                overall_status = "Low Risk"
-                total_score = total_raw
-            else:
+                total_score = max(40, min(74, int(round(p_phish * 100))))
+            elif state == "SAFE":
                 threat_status = "Safe"
                 overall_status = "Safe"
-                total_score = max(total_raw, 0)
-
-            # Multi-Signal Confidence Calibration
-            if is_allowlisted:
-                confidence = 96
-                confidence_level = "High"
-            elif signal_count >= 3:
-                confidence = 94
-                confidence_level = "High"
-            elif signal_count == 2:
-                confidence = 82
-                confidence_level = "High"
-            elif signal_count == 1:
-                confidence = 65
-                confidence_level = "Medium"
+                total_score = max(0, min(15, int(round(p_phish * 100))))
             else:
-                confidence = 50
-                confidence_level = "Low"
+                threat_status = "Low Risk"
+                overall_status = "Low Risk"
+                total_score = max(20, min(39, int(round(p_phish * 100))))
 
-            category = "Credential Phishing" if any(r.rule_id in ["RULE_09", "RULE_18"] for r in matched_rules) else "Brand Deception"
-            sub_category = "Path Impersonation" if any(r.rule_id == "RULE_07" for r in matched_rules) else "Deceptive Portal"
-            attack_type = "Credential Harvesting" if category == "Credential Phishing" else "Deceptive Brand Reference"
+            if state == "SAFE":
+                category = "Legitimate Domain"
+                if dest_intel.get("scheme", "http").lower() == "http":
+                    sub_category = "Unencrypted HTTP Site"
+                elif strong_contradictory:
+                    sub_category = "Verified Official Domain"
+                else:
+                    sub_category = "Clean Domain"
+                attack_type = "None"
+            else:
+                category = "Credential Phishing" if (path_ev == 1 or content_intel.get("has_credential_form") or any(r.rule_id in ["RULE_09", "RULE_18"] for r in matched_rules)) else "Brand Deception"
+                sub_category = "Subdomain Impersonation" if brand_impersonation_detected else "Deceptive Portal"
+                attack_type = "Credential Harvesting" if category == "Credential Phishing" else "Deceptive Brand Reference"
             website_identity = detected_brand if detected_brand != "Unrecognized Entity" else registered_domain.split(".")[0].capitalize()
-            reasoning_summary = f"This domain '{registered_domain}' was classified as {overall_status} (Threat Score: {total_score}/100, Confidence: {confidence}% {confidence_level}). Multi-factor evidence alignment across {signal_count} detection signals."
+            reasoning_summary = f"This domain '{registered_domain}' was classified as {overall_status} (Threat Score: {total_score}/100). Evidential signals detected: {n_corroborating} corroborating threat signals. ML Probability: {p_phish:.4f}."
+
+        # Multi-Signal Confidence Calibration
+        # Confidence represents agreement between ML and Threat Heuristics
+        is_ml_phish = p_phish >= threshold
+        has_threat_signals = n_corroborating >= 1
+        
+        if is_ml_phish and has_threat_signals:
+            confidence = min(98, 85 + 4 * n_corroborating)
+            confidence_level = "High"
+        elif not is_ml_phish and not has_threat_signals:
+            confidence = 95
+            confidence_level = "High"
+        else:
+            confidence = 65
+            confidence_level = "Medium"
+            
+        if strong_contradictory and state == "SAFE":
+            confidence = 98
+            confidence_level = "High"
 
         duration_ms = round((time.time() - t0) * 1000, 2)
         fingerprint_input = f"{registered_domain}:{overall_status}:{total_score}:{category}"
         threat_fingerprint = hashlib.sha256(fingerprint_input.encode()).hexdigest()[:16]
-        analysis_id = f"anl_v41_{hashlib.md5(raw_url.encode()).hexdigest()[:12]}"
+        analysis_id = f"anl_v432_{hashlib.md5(raw_url.encode()).hexdigest()[:12]}"
 
         ioc_payload = {
             "registered_domain": registered_domain,
@@ -358,14 +458,17 @@ class ThreatFusionEngine:
             "matched_rules_count": len(matched_rules)
         }
 
-        why_blocked = [r.evidence for r in matched_rules if r.weight > 0] if matched_rules else [reasoning_summary]
-        info_at_risk = ["User Credentials", "Session Tokens"] if overall_status in ["Critical", "High Risk", "Suspicious"] else []
-
+        why_blocked = (
+            []
+            if overall_status == "Safe"
+            else ([r.evidence for r in matched_rules if r.weight > 0] if matched_rules else [reasoning_summary])
+        )
         now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         threat_timeline = [
             {"event": "Navigation Intercepted", "actor": "Browser Protection Engine", "timestamp": now_str},
-            {"event": "Technical DNS & TLS Check", "actor": "Destination Intelligence v4.0", "timestamp": now_str},
-            {"event": "Domain & Content Analysis", "actor": "Content Intelligence v4.0", "timestamp": now_str},
+            {"event": "Technical DNS & TLS Check", "actor": "Destination Intelligence v4.3.2", "timestamp": now_str},
+            {"event": "Machine Learning Inference", "actor": "Vigilo ML v4.3.2", "timestamp": now_str},
+            {"event": "Evidence Threat Fusion", "actor": "ThreatFusionEngine", "timestamp": now_str},
             {"event": f"Verdict Rendered ({overall_status} - Score: {total_score})", "actor": "Vigilo Core", "timestamp": now_str}
         ]
 
@@ -380,10 +483,19 @@ class ThreatFusionEngine:
             "sub_category": sub_category,
             "connection_security": connection_security,
             "transport_protocol": dest_intel.get("scheme", "http").upper(),
-            "structured_evidence": {"matched_rules": applied_matched_rules or [r.to_dict() for r in matched_rules], "execution_time_ms": duration_ms},
+            "structured_evidence": {"matched_rules": applied_matched_rules or [r.to_dict() for r in matched_rules], "execution_time_ms": duration_ms, "ml_signal": ml_signal},
             "ioc": ioc_payload
         }
         ai_exp = AIExplanationGenerator.generate(partial_response)
+
+        transport_proto = dest_intel.get("scheme", "http").upper()
+        if overall_status == "Safe":
+            final_reason = (
+                f"No phishing or brand-impersonation indicators confirmed for {registered_domain}. "
+                f"Transport: {transport_proto} ({connection_security})."
+            )
+        else:
+            final_reason = f"Vigilo Decision Engine evaluated {registered_domain} across all rules. Legitimacy: {legitimacy['is_legitimate']}."
 
         return AnalyzeResponse(
             analysis_id=analysis_id,
@@ -397,13 +509,13 @@ class ThreatFusionEngine:
             attack_type=attack_type,
             category=category,
             sub_category=sub_category,
-            reason=f"Vigilo Decision Engine evaluated {registered_domain} across all rules. Legitimacy: {legitimacy['is_legitimate']}.",
+            reason=final_reason,
             risk_reasoning_summary=ai_exp["ai_explanation_summary"],
             information_at_risk=ai_exp["information_at_risk_details"]["items"],
             why_blocked=why_blocked,
             recommended_action=ai_exp["dynamic_recommendations"][0] if ai_exp["dynamic_recommendations"] else "Direct browser to official portal.",
             score_breakdown=score_breakdown,
-            structured_evidence={"matched_rules": applied_matched_rules or [r.to_dict() for r in matched_rules], "execution_time_ms": duration_ms, "legitimacy": legitimacy},
+            structured_evidence={"matched_rules": applied_matched_rules or [r.to_dict() for r in matched_rules], "execution_time_ms": duration_ms, "legitimacy": legitimacy, "ml_signal": ml_signal},
             ioc=ioc_payload,
             technical_status=technical_status,
             connection_security=connection_security,
@@ -421,8 +533,9 @@ class ThreatFusionEngine:
             redirect_chain=dest_intel.get("redirect_chain"),
             content_intel=content_intel,
             ai_explanation=ai_exp,
-            engine_version="4.1.0",
-            feature_schema="4.1",
+            engine_version="4.3.2",
+            feature_schema="4.3.2",
             brand_db_version="2026.08",
-            threat_timeline=threat_timeline
+            threat_timeline=threat_timeline,
+            ml_signal=ml_signal
         )
