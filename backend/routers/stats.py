@@ -3,8 +3,13 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from database.db import get_db
 from database.models import Campaign, ThreatRecord
+from utils.auth import require_admin_api_key
 
-router = APIRouter(prefix="/api/stats", tags=["Intelligence Statistics"])
+router = APIRouter(
+    prefix="/api/stats",
+    tags=["Intelligence Statistics"],
+    dependencies=[Depends(require_admin_api_key)],
+)
 
 @router.get("", response_model=Dict[str, Any])
 def get_intelligence_stats(db: Session = Depends(get_db)):

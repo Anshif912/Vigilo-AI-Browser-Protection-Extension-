@@ -1,8 +1,9 @@
 import json
 from typing import List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from database.db import get_db
+from utils.auth import require_admin_api_key
 from repositories.threat_repository import ThreatRepository
 from repositories.campaign_repository import CampaignRepository
 from repositories.evidence_repository import EvidenceRepository
@@ -11,10 +12,17 @@ from repositories.ioc_repository import IOCRepository
 from repositories.tag_repository import TagRepository
 from repositories.timeline_repository import TimelineRepository
 
-router = APIRouter(prefix="/api/threats", tags=["Threat Intelligence"])
+router = APIRouter(
+    prefix="/api/threats",
+    tags=["Threat Intelligence"],
+    dependencies=[Depends(require_admin_api_key)],
+)
 
 @router.get("", response_model=List[Dict[str, Any]])
-def get_all_threats(limit: int = 50, db: Session = Depends(get_db)):
+def get_all_threats(
+    limit: int = Query(50, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
     records = ThreatRepository.get_all_threats(db, limit=limit)
     result = []
     for r in records:

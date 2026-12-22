@@ -2,10 +2,15 @@ from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database.db import get_db
+from utils.auth import require_admin_api_key
 from repositories.campaign_repository import CampaignRepository
 from repositories.timeline_repository import TimelineRepository
 
-router = APIRouter(prefix="/api/campaigns", tags=["Campaign Intelligence"])
+router = APIRouter(
+    prefix="/api/campaigns",
+    tags=["Campaign Intelligence"],
+    dependencies=[Depends(require_admin_api_key)],
+)
 
 @router.get("", response_model=List[Dict[str, Any]])
 def get_all_campaigns(db: Session = Depends(get_db)):
