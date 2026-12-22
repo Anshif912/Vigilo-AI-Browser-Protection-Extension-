@@ -189,6 +189,15 @@ OFFICIAL_BRAND_REGISTRY: Dict[str, Dict] = {
         },
         "aliases": ["c1oudflare"],
     },
+    "render": {
+        "registered_domains": {
+            "render.com",
+        },
+        "confirmed_subdomain_prefixes": {
+            "www", "dashboard", "docs", "status", "api", "community",
+        },
+        "aliases": ["rendr", "r3nder"],
+    },
 }
 
 

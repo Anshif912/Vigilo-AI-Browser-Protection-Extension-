@@ -99,6 +99,7 @@ OFFICIAL_BRAND_DOMAINS: Dict[str, List[str]] = {
     "passportindia": ["passportindia.gov.in"],
     "cloudflare": ["cloudflare.com"],
     "vercel": ["vercel.com", "vercel.app"],
+    "render": ["render.com"],
     "huggingface": ["huggingface.co"]
 }
 

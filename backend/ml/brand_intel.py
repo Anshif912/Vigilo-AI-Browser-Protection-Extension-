@@ -80,6 +80,11 @@ class BrandIntel:
             "official_subdomains": ["www", "dash"],
             "known_aliases": ["c1oudflare"]
         },
+        "render": {
+            "official_domains": ["render.com"],
+            "official_subdomains": ["www", "dashboard", "docs", "status", "api"],
+            "known_aliases": ["r3nder", "render-login"]
+        },
         "iana": {
             "official_domains": ["example.com", "example.org", "example.net", "example.edu", "iana.org"],
             "official_subdomains": ["www"],
