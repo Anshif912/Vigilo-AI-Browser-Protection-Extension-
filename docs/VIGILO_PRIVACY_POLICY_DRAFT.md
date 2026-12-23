@@ -1,13 +1,11 @@
-# VIGILO Privacy Policy (DRAFT)
+# VIGILO Privacy Policy
 
-> **STATUS: DRAFT — PENDING PUBLIC HOSTING**
-> Host this document at a public HTTPS URL, replace `[PUBLIC_PRIVACY_POLICY_URL]`, and link it in Microsoft Edge Add-ons (Partner Center) before submission.
 
 **Effective Date:** 23 December 2026
 **Last Updated:** 23 December 2026
 **Developer / Publisher:** Supreme Quads
 **Contact Email:** [ansh988820@gmail.com](mailto:ansh988820@gmail.com)
-**Public Privacy Policy URL:** `[PUBLIC_PRIVACY_POLICY_URL]`
+**Public Privacy Policy URL:** 'https://anshif912.github.io/Vigilo-AI-Browser-Protection-Extension-/VIGILO_PRIVACY_POLICY_DRAFT.html'
 **Hosted Backend API:** `https://vigilo-api-4qre.onrender.com`
 
 ---
