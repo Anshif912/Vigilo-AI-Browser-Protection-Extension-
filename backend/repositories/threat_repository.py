@@ -3,6 +3,7 @@ from typing import List, Optional, Any
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 from database.models import ThreatRecord
+from utils.url_redaction import redact_sensitive_query_params
 
 def current_iso_timestamp():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -30,11 +31,12 @@ class ThreatRepository:
     ) -> ThreatRecord:
         now = analysis.timestamp if getattr(analysis, "timestamp", None) else current_iso_timestamp()
         
+        safe_url = redact_sensitive_query_params(analysis.url)
         record = ThreatRecord(
             campaign_id=campaign_id,
             analysis_id=analysis.analysis_id,
             timestamp=now,
-            url=analysis.url,
+            url=safe_url,
             domain=domain,
             status=analysis.status,
             threat_score=analysis.threat_score,

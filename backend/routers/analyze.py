@@ -1,12 +1,13 @@
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends
 from models.request import AnalyzeRequest
 from models.response import AnalyzeResponse
 from services.url_analyzer import UniversalURLAnalyzer
 from services.threat_intelligence_service import ThreatIntelligenceService
+from utils.rate_limiter import enforce_analysis_rate_limit
 
 router = APIRouter(prefix="/api/analyze-url", tags=["Real-Time AI URL Protection"])
 
-@router.post("", response_model=AnalyzeResponse)
+@router.post("", response_model=AnalyzeResponse, dependencies=[Depends(enforce_analysis_rate_limit)])
 def analyze_url(request: AnalyzeRequest, background_tasks: BackgroundTasks) -> AnalyzeResponse:
     # Perform Universal AI URL Intelligence Analysis
     analysis = UniversalURLAnalyzer.analyze_url(

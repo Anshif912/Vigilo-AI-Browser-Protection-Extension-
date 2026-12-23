@@ -29,15 +29,23 @@ class AnalysisService {
       lower.startsWith('about:') ||
       lower.startsWith('file://') ||
       lower.startsWith('view-source:') ||
-      lower.startsWith('devtools://') ||
-      lower.includes('localhost:8000') ||
-      lower.includes('127.0.0.1')
+      lower.startsWith('devtools://')
     ) {
       return false;
     }
 
-    // Must start with http:// or https://
-    return lower.startsWith('http://') || lower.startsWith('https://');
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return false;
+      }
+      if (parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]') {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -60,8 +68,19 @@ class AnalysisService {
    * Module 6 — Decision Engine (Single Source of Truth)
    */
   public evaluateThreat(score: number, status?: string): DecisionType {
-    if (status === 'Critical' || status === 'High Risk' || status === 'Unverified' || score >= 60) return 'BLOCK';
-    if (status === 'Suspicious' || score >= 40) return 'WARNING';
+    const normalized = (status || '').trim().toLowerCase();
+    if (
+      normalized === 'critical' ||
+      normalized === 'high risk' ||
+      normalized === 'unverified' ||
+      normalized === 'unknown' ||
+      score >= 60
+    ) {
+      return 'BLOCK';
+    }
+    if (normalized === 'suspicious' || score >= 40) {
+      return 'WARNING';
+    }
     return 'ALLOW';
   }
 
@@ -78,6 +97,9 @@ class AnalysisService {
   public async handleDomInspection(tabId: number, url: string, domTitle: string, domText: string): Promise<void> {
     if (!this.isValidWebUrl(url)) return;
     if (this.bypassedUrls.has(url)) return;
+
+    const settings = await getSettings();
+    if (!settings.protectionEnabled) return;
 
     const analysis = await fetchUrlAnalysis(url, domTitle, domText);
     if (!analysis) return;
@@ -108,8 +130,8 @@ class AnalysisService {
         attack_type: analysis.attack_type,
         category: analysis.category || 'Browser Security Warning',
         sub_category: analysis.sub_category || 'Upstream Security Interstitial',
-        confidence: (analysis.confidence || 98).toString(),
-        confidence_level: analysis.confidence_level || 'High',
+        confidence: typeof analysis.confidence === 'number' ? analysis.confidence.toString() : '',
+        confidence_level: analysis.confidence_level || '',
         reason: analysis.reason,
         risk_reasoning_summary: analysis.risk_reasoning_summary || analysis.reason,
         at_risk: JSON.stringify(analysis.information_at_risk),
@@ -156,13 +178,13 @@ class AnalysisService {
     // Module 4 — Backend Communication with Timeout & Graceful Error Handling
     const analysis: AnalysisResponse | null = await fetchUrlAnalysis(url);
 
-    // Module 13 — Error Handling: Backend offline/timeout -> Graceful Fallback
+    // Module 13 — Error Handling: Backend offline/timeout/unconfigured -> Never falsely claim Safe
     if (!analysis) {
-      const isHttp = url.toLowerCase().startsWith('http://');
       await chrome.storage.local.set({
         currentWebsite: domain,
-        currentStatus: isHttp ? 'Suspicious' : 'Safe',
-        currentThreatScore: isHttp ? 35 : 0
+        currentStatus: 'Unavailable',
+        currentThreatScore: null,
+        currentAnalysis: null
       });
       return;
     }
@@ -188,8 +210,8 @@ class AnalysisService {
         attack_type: analysis.attack_type,
         category: analysis.category || 'Credential Phishing',
         sub_category: analysis.sub_category || 'Subdomain Impersonation',
-        confidence: (analysis.confidence || 85).toString(),
-        confidence_level: analysis.confidence_level || 'High',
+        confidence: typeof analysis.confidence === 'number' ? analysis.confidence.toString() : '',
+        confidence_level: analysis.confidence_level || '',
         reason: analysis.reason,
         risk_reasoning_summary: analysis.risk_reasoning_summary || analysis.reason,
         at_risk: JSON.stringify(analysis.information_at_risk),
@@ -226,8 +248,8 @@ class AnalysisService {
         attack_type: analysis.attack_type,
         category: analysis.category || 'Credential Phishing',
         sub_category: analysis.sub_category || 'Subdomain Impersonation',
-        confidence: (analysis.confidence || 85).toString(),
-        confidence_level: analysis.confidence_level || 'High',
+        confidence: typeof analysis.confidence === 'number' ? analysis.confidence.toString() : '',
+        confidence_level: analysis.confidence_level || '',
         reason: analysis.reason,
         risk_reasoning_summary: analysis.risk_reasoning_summary || analysis.reason,
         analysis_id: analysis.analysis_id,

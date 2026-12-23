@@ -2,10 +2,11 @@ import os
 import sys
 import pandas as pd
 import numpy as np
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from xgboost import XGBClassifier
+from utils.rate_limiter import enforce_analysis_rate_limit
 
 # Inject backend path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -45,8 +46,8 @@ if os.path.exists(metadata_path):
         pass
 
 class MLAnalyzeRequest(BaseModel):
-    url: str = Field(..., example="https://google.com")
-    html: Optional[str] = Field(None, description="Optional raw HTML content of the page for DOM feature analysis")
+    url: str = Field(..., min_length=1, max_length=2048, example="https://google.com")
+    html: Optional[str] = Field(None, max_length=200000, description="Optional raw HTML content of the page for DOM feature analysis")
 
 class FeatureExplanation(BaseModel):
     feature: str
@@ -62,7 +63,7 @@ class MLAnalyzeResponse(BaseModel):
     decision_state: Optional[str] = Field("UNVERIFIED", description="VIGILO v4.3 decision state")
     block_decision: Optional[int] = Field(0, description="VIGILO v4.3 block decision (0 or 1)")
 
-@router.post("", response_model=MLAnalyzeResponse)
+@router.post("", response_model=MLAnalyzeResponse, dependencies=[Depends(enforce_analysis_rate_limit)])
 def analyze_url_ml(request: MLAnalyzeRequest) -> MLAnalyzeResponse:
     if not os.path.exists(model_url_path):
         raise HTTPException(status_code=500, detail="ML phishing model is not currently deployed.")

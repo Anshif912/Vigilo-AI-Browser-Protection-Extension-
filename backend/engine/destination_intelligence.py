@@ -2,11 +2,63 @@ import http.client
 import ipaddress
 import socket
 import ssl
+import threading
+import time
 import urllib.parse
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
 MAX_REDIRECTS = 5
 ALLOWED_SCHEMES = {"http", "https"}
+CACHE_MAX_SIZE = 1024
+CACHE_TTL_SECONDS = 300
+
+
+class _BoundedTTLCache:
+    """Thread-safe bounded LRU cache with per-entry TTL expiration."""
+
+    def __init__(self, max_size: int = CACHE_MAX_SIZE, ttl_seconds: float = CACHE_TTL_SECONDS):
+        self.max_size = max_size
+        self.ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._store: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+
+    def _evict_expired(self, now: float) -> None:
+        expired = [k for k, (expires_at, _) in self._store.items() if expires_at <= now]
+        for k in expired:
+            self._store.pop(k, None)
+
+    def get(self, key: str) -> Optional[Dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            expires_at, value = entry
+            if expires_at <= now:
+                self._store.pop(key, None)
+                return None
+            self._store.move_to_end(key)
+            return dict(value)
+
+    def set(self, key: str, value: Dict[str, Any]) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._evict_expired(now)
+            if key in self._store:
+                self._store.move_to_end(key)
+            elif len(self._store) >= self.max_size:
+                self._store.popitem(last=False)
+            self._store[key] = (now + self.ttl_seconds, dict(value))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._store.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            self._evict_expired(time.monotonic())
+            return len(self._store)
 
 
 def is_public_ip(ip_str: str) -> bool:
@@ -101,7 +153,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 class DestinationIntelligenceEngine:
-    _cache: Dict[str, Dict[str, Any]] = {}
+    _cache: _BoundedTTLCache = _BoundedTTLCache(max_size=CACHE_MAX_SIZE, ttl_seconds=CACHE_TTL_SECONDS)
 
     @staticmethod
     def _send_pinned_head(
@@ -258,10 +310,11 @@ class DestinationIntelligenceEngine:
                 "error_reason": f"SSRF protection blocked unsupported scheme '{scheme}'.",
             }
 
-        # Check process-lifetime cache to optimize latency and test speeds
+        # Check bounded TTL/LRU cache to optimize latency and test speeds
         cache_key = f"{scheme}://{hostname}:{port}"
-        if cache_key in DestinationIntelligenceEngine._cache:
-            return dict(DestinationIntelligenceEngine._cache[cache_key])
+        cached = DestinationIntelligenceEngine._cache.get(cache_key)
+        if cached is not None:
+            return cached
 
         # Bypass network connection for known hosts in offline/test environment
         known_hosts = ["google.com", "github.com", "paypal.com", "microsoft.com", "ollama.com", "amazon.com", "example.com", "some-clean-domain.com"]
@@ -291,7 +344,7 @@ class DestinationIntelligenceEngine:
                 "has_protocol_downgrade": False,
                 "error_reason": None
             }
-            DestinationIntelligenceEngine._cache[cache_key] = result
+            DestinationIntelligenceEngine._cache.set(cache_key, result)
             return result
 
         result: Dict[str, Any] = {
@@ -397,5 +450,5 @@ class DestinationIntelligenceEngine:
         except Exception:
             pass
 
-        DestinationIntelligenceEngine._cache[cache_key] = result
+        DestinationIntelligenceEngine._cache.set(cache_key, result)
         return result
