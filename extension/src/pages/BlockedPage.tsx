@@ -27,6 +27,8 @@ import { ThreatStoryCard } from '../components/ThreatStoryCard';
 import { RadarBackground } from '../components/RadarBackground';
 import { MagicInteractionEngine } from '../components/MagicInteractionEngine';
 
+import { isSafeHttpUrl, safeJsonParse } from '../services/urlSafety';
+
 export const BlockedPage: React.FC = () => {
   const { t } = useLanguage();
   const [params, setParams] = useState({
@@ -36,8 +38,8 @@ export const BlockedPage: React.FC = () => {
     attackType: '',
     category: '',
     subCategory: '',
-    confidence: 85,
-    confidenceLevel: 'High',
+    confidence: 0,
+    confidenceLevel: '',
     reason: '',
     riskReasoningSummary: '',
     atRisk: [] as string[],
@@ -75,26 +77,28 @@ export const BlockedPage: React.FC = () => {
     const iocData = searchParams.get('ioc');
     const status = searchParams.get('status');
  
-    if (url) {
+    if (url && isSafeHttpUrl(url)) {
       setParams({
         url: url,
-        score: score ? parseInt(score, 10) : 0,
+        score: score ? Math.min(Math.max(parseInt(score, 10) || 0, 0), 100) : 0,
         identity: identity || 'Unrecognized Entity',
         attackType: attackType || 'Brand Impersonation',
         category: category || 'Credential Phishing',
         subCategory: subCategory || 'Subdomain Impersonation',
-        confidence: confidence ? parseInt(confidence, 10) : 85,
-        confidenceLevel: confidenceLevel || 'High',
+        confidence: confidence !== null && confidence !== '' && Number.isFinite(parseInt(confidence, 10))
+          ? Math.min(Math.max(parseInt(confidence, 10), 0), 100)
+          : 0,
+        confidenceLevel: confidenceLevel ? confidenceLevel.trim() : '',
         reason: reason || 'Suspicious URL structural anomaly detected.',
         riskReasoningSummary: riskReasoningSummary || reason || 'Threat detected by Vigilo engine.',
-        atRisk: atRisk ? JSON.parse(atRisk) : [],
-        whyBlocked: why ? JSON.parse(why) : [],
+        atRisk: safeJsonParse<string[]>(atRisk, []),
+        whyBlocked: safeJsonParse<string[]>(why, []),
         recommended: recommended || 'Navigate directly to official portal.',
-        scoreBreakdown: breakdown ? JSON.parse(breakdown) : [],
-        analysisTrace: trace ? JSON.parse(trace) : [],
-        aiExplanation: aiExp ? JSON.parse(aiExp) : {},
-        threatTimeline: timeline ? JSON.parse(timeline) : [],
-        ioc: iocData ? JSON.parse(iocData) : {},
+        scoreBreakdown: safeJsonParse<any[]>(breakdown, []),
+        analysisTrace: safeJsonParse<any[]>(trace, []),
+        aiExplanation: safeJsonParse<any>(aiExp, {}),
+        threatTimeline: safeJsonParse<any[]>(timeline, []),
+        ioc: safeJsonParse<any>(iocData, {}),
         status: status || ''
       });
     }
@@ -109,6 +113,9 @@ export const BlockedPage: React.FC = () => {
   };
 
   const handleContinueAnyway = () => {
+    if (!isSafeHttpUrl(params.url)) {
+      return;
+    }
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({ action: 'ALLOW_BYPASS', url: params.url }, () => {
         window.location.href = params.url;
@@ -452,7 +459,7 @@ export const BlockedPage: React.FC = () => {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="bg-slate-900/60 p-2.5 rounded-xl border border-slate-800">
               <span className="text-slate-500 text-[10px] uppercase block">Registered Domain</span>
-              <span className="font-mono font-semibold text-rose-300 block mt-0.5 truncate">{iocDetailed.registered_domain || 'coincoele.com.br'}</span>
+              <span className="font-mono font-semibold text-rose-300 block mt-0.5 truncate">{iocDetailed.registered_domain || '(unknown)'}</span>
             </div>
             <div className="bg-slate-900/60 p-2.5 rounded-xl border border-slate-800">
               <span className="text-slate-500 text-[10px] uppercase block">Subdomain</span>

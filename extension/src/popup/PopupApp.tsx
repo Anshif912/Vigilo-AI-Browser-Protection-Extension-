@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, Power, Globe } from 'lucide-react';
 import { getSettings, updateSettings, ActivityLog } from '../services/storage';
+import { doesAnalysisMatchActiveTab, formatScoreAndConfidence } from '../services/displayHelpers';
 import { useLanguage } from '../i18n';
 import { LanguageSelector } from '../components/LanguageSelector';
 import { ThreatStoryCard } from '../components/ThreatStoryCard';
@@ -11,9 +12,9 @@ export const PopupApp: React.FC = () => {
   const [, setThreatsBlocked] = useState(0);
   const [, setLastThreat] = useState<string | null>(null);
   const [recentActivity, setRecentActivity] = useState<ActivityLog[]>([]);
-  const [currentWebsite, setCurrentWebsite] = useState<string>('github.com');
+  const [currentWebsite, setCurrentWebsite] = useState<string>('No active site');
   const [activeUrl, setActiveUrl] = useState<string>('');
-  const [currentStatus, setCurrentStatus] = useState<string>('Safe');
+  const [currentStatus, setCurrentStatus] = useState<string>('Unavailable');
   const [analysis, setAnalysis] = useState<any>(null);
 
   useEffect(() => {
@@ -31,6 +32,18 @@ export const PopupApp: React.FC = () => {
         if (res.currentAnalysis) setAnalysis(res.currentAnalysis);
       });
 
+      const handleStorageChange = (
+        changes: { [key: string]: chrome.storage.StorageChange },
+        areaName: string
+      ) => {
+        if (areaName !== 'local') return;
+        if (changes.currentWebsite) setCurrentWebsite(changes.currentWebsite.newValue || 'No active site');
+        if (changes.currentStatus) setCurrentStatus(changes.currentStatus.newValue || 'Unavailable');
+        if (changes.currentAnalysis) setAnalysis(changes.currentAnalysis.newValue || null);
+      };
+
+      chrome.storage.onChanged.addListener(handleStorageChange);
+
       if (chrome.tabs) {
         chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
           if (tabs[0]?.url) {
@@ -47,6 +60,10 @@ export const PopupApp: React.FC = () => {
           }
         });
       }
+
+      return () => {
+        chrome.storage.onChanged.removeListener(handleStorageChange);
+      };
     }
   }, []);
 
@@ -58,16 +75,7 @@ export const PopupApp: React.FC = () => {
 
   const isHttpUrl = activeUrl ? activeUrl.toLowerCase().startsWith('http://') : false;
 
-  let isAnalysisCurrent = false;
-  if (analysis && analysis.url && currentWebsite) {
-    try {
-      const analysisHost = new URL(analysis.url).hostname.toLowerCase();
-      const currentHost = currentWebsite.toLowerCase();
-      isAnalysisCurrent = analysisHost === currentHost || analysisHost.includes(currentHost) || currentHost.includes(analysisHost);
-    } catch {
-      isAnalysisCurrent = false;
-    }
-  }
+  const isAnalysisCurrent = doesAnalysisMatchActiveTab(analysis, activeUrl, currentWebsite);
 
   const effectiveTechnical = (isAnalysisCurrent && analysis?.technical_status)
     ? analysis.technical_status
@@ -83,7 +91,7 @@ export const PopupApp: React.FC = () => {
 
   const effectiveStatus = (isAnalysisCurrent && (analysis?.overall_status || analysis?.status))
     ? (analysis?.overall_status || analysis?.status)
-    : (isHttpUrl ? 'Suspicious' : currentStatus);
+    : currentStatus;
 
   const displayAnalysis = isAnalysisCurrent ? analysis : null;
 
@@ -158,7 +166,7 @@ export const PopupApp: React.FC = () => {
                     ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
                     : effectiveStatus === 'Suspicious'
                     ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                    : effectiveStatus === 'Unverified'
+                    : effectiveStatus === 'Unverified' || effectiveStatus === 'UNVERIFIED' || effectiveStatus === 'Unavailable' || effectiveStatus === 'UNKNOWN'
                     ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
                     : effectiveStatus === 'Low Risk'
                     ? 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30'
@@ -181,7 +189,7 @@ export const PopupApp: React.FC = () => {
             <div>
               <span className="text-slate-500 block uppercase">Threat Score & Confidence</span>
               <span className={`font-mono font-bold block ${displayAnalysis && displayAnalysis.threat_score >= 60 ? 'text-rose-400' : displayAnalysis && displayAnalysis.threat_score >= 40 ? 'text-amber-400' : 'text-emerald-400'}`}>
-                {displayAnalysis ? `${displayAnalysis.threat_score}/100 (${displayAnalysis.confidence || 85}% ${displayAnalysis.confidence_level || 'High'})` : 'N/A (Unverified)'}
+                {formatScoreAndConfidence(displayAnalysis)}
               </span>
             </div>
           </div>
@@ -200,25 +208,33 @@ export const PopupApp: React.FC = () => {
             {t('app.recentActivity')}
           </span>
           <div className="space-y-1.5">
-            {recentActivity.slice(0, 3).map((item, idx) => (
-              <div
-                key={idx}
-                className="flex items-center justify-between p-2 rounded-xl bg-slate-900/60 border border-slate-800/60 text-xs"
-              >
-                <span className="text-slate-300 font-mono truncate max-w-[180px]">
-                  {item.domain}
-                </span>
-                <span
-                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
-                    item.status === 'blocked'
-                      ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
-                      : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                  }`}
-                >
-                  {item.status}
-                </span>
+            {recentActivity.length === 0 ? (
+              <div className="p-3 rounded-xl bg-slate-900/40 border border-slate-800/60 text-xs text-slate-500 text-center">
+                No analyzed sites yet.
               </div>
-            ))}
+            ) : (
+              recentActivity.slice(0, 3).map((item, idx) => (
+                <div
+                  key={idx}
+                  className="flex items-center justify-between p-2 rounded-xl bg-slate-900/60 border border-slate-800/60 text-xs"
+                >
+                  <span className="text-slate-300 font-mono truncate max-w-[180px]">
+                    {item.domain}
+                  </span>
+                  <span
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                      item.status === 'blocked'
+                        ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                        : item.status === 'suspicious'
+                        ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                        : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                    }`}
+                  >
+                    {item.status}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>

@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { ShieldAlert, AlertTriangle, ArrowRight, ShieldCheck, Lock } from 'lucide-react';
+import { isSafeHttpUrl } from '../services/urlSafety';
 
 export const WarningPage: React.FC = () => {
   const [params, setParams] = useState({
-    url: 'https://suspicious-website.com',
-    score: 65,
+    url: '',
+    score: 0,
     identity: 'Unverified Web Portal',
     reason: 'This website contains deceptive layout features and unverified identity characteristics.'
   });
@@ -17,10 +18,10 @@ export const WarningPage: React.FC = () => {
     const identity = searchParams.get('identity');
     const reason = searchParams.get('reason');
 
-    if (url) {
+    if (url && isSafeHttpUrl(url)) {
       setParams({
         url: url,
-        score: score ? parseInt(score, 10) : 65,
+        score: score ? Math.min(Math.max(parseInt(score, 10) || 0, 0), 100) : 0,
         identity: identity || 'Unverified Web Portal',
         reason: reason || 'This website displays suspicious login patterns and unverified identity.'
       });
@@ -28,6 +29,9 @@ export const WarningPage: React.FC = () => {
   }, []);
 
   const handleContinue = () => {
+    if (!isSafeHttpUrl(params.url)) {
+      return;
+    }
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
       chrome.runtime.sendMessage({ action: 'ALLOW_BYPASS', url: params.url }, () => {
         window.location.href = params.url;

@@ -1,6 +1,7 @@
 import logging
 import urllib.parse
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+from sqlalchemy.orm import Session
 from models.response import AnalyzeResponse
 from database.db import SessionLocal
 from repositories.threat_repository import ThreatRepository
@@ -11,16 +12,22 @@ logger = logging.getLogger("vigilo.persistence")
 
 class ThreatIntelligenceService:
     @staticmethod
-    def process_and_store_threat(analysis: AnalyzeResponse) -> Dict[str, Any]:
+    def process_and_store_threat(
+        analysis: AnalyzeResponse,
+        db: Optional[Session] = None,
+    ) -> Dict[str, Any]:
         """
         Asynchronously called background task. Stores intelligence & executes enrichment pipeline.
         Preserves threat-only persistence policy (ignores Safe or threat_score < 51).
         Idempotent on analysis_id to prevent duplicate records or double-counted campaigns.
+        Accepts an optional injected SQLAlchemy Session (e.g. bound to a savepoint-backed
+        verification transaction); when omitted, manages its own SessionLocal() lifecycle.
         """
         if analysis.status == "Safe" or analysis.threat_score < 51:
             return {"status": "skipped", "analysis_id": analysis.analysis_id}
 
-        db = SessionLocal()
+        owns_session = db is None
+        session = SessionLocal() if owns_session else db
         domain = ""
         try:
             # Extract domain safely
@@ -33,7 +40,7 @@ class ThreatIntelligenceService:
                 domain = analysis.url.lower()
 
             # Idempotency check: prevent duplicate threat records & campaign double-counting
-            existing = ThreatRepository.get_threat_by_analysis_id(db, analysis.analysis_id)
+            existing = ThreatRepository.get_threat_by_analysis_id(session, analysis.analysis_id)
             if existing is not None:
                 logger.info(
                     "Duplicate threat persistence skipped (analysis_id=%s, existing_id=%s)",
@@ -49,7 +56,7 @@ class ThreatIntelligenceService:
 
             # Process Campaign Association
             campaign, is_new = CampaignService.process_campaign_association(
-                db=db,
+                db=session,
                 website_identity=analysis.website_identity,
                 attack_type=analysis.attack_type,
                 url=analysis.url,
@@ -58,7 +65,7 @@ class ThreatIntelligenceService:
 
             # Create Base Threat Record with Full Single Source Analysis
             threat = ThreatRepository.create_threat_record(
-                db=db,
+                db=session,
                 campaign_id=campaign.id,
                 analysis=analysis,
                 domain=domain,
@@ -67,7 +74,7 @@ class ThreatIntelligenceService:
 
             # Execute Enrichment Pipeline
             enrichment_result = EnrichmentPipeline.execute_pipeline(
-                db=db,
+                db=session,
                 threat=threat,
                 campaign=campaign,
                 analysis_reason=analysis.reason,
@@ -108,7 +115,7 @@ class ThreatIntelligenceService:
 
         except Exception as e:
             try:
-                db.rollback()
+                session.rollback()
             except Exception:
                 logger.exception("Rollback failed during threat persistence error handling")
             logger.exception(
@@ -122,4 +129,5 @@ class ThreatIntelligenceService:
                 "error": str(e),
             }
         finally:
-            db.close()
+            if owns_session:
+                session.close()

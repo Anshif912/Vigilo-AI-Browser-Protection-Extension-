@@ -14,13 +14,9 @@ export interface ExtensionSettings {
 
 const DEFAULT_SETTINGS: ExtensionSettings = {
   protectionEnabled: true,
-  threatsBlockedCount: 3,
-  lastThreat: 'Fake SBI Login',
-  recentActivity: [
-    { domain: 'google.com', status: 'safe' },
-    { domain: 'fake-sbi-login.xyz', status: 'blocked' },
-    { domain: 'github.com', status: 'safe' }
-  ],
+  threatsBlockedCount: 0,
+  lastThreat: '',
+  recentActivity: [],
   language: 'en'
 };
 

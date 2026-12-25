@@ -83,22 +83,42 @@ chrome.runtime.onMessage.addListener((message, _sender, _sendResponse) => {
   toast.style.opacity = '0';
   toast.style.transform = 'translateY(-10px)';
 
+  const iconSpan = document.createElement('span');
+  iconSpan.style.fontSize = '16px';
+
+  const contentWrap = document.createElement('div');
+  const titleDiv = document.createElement('div');
+  titleDiv.textContent = typeof title === 'string' ? title : '';
+
+  const textDiv = document.createElement('div');
+  textDiv.style.fontSize = '11px';
+  textDiv.style.fontWeight = '400';
+  textDiv.textContent = typeof text === 'string' ? text : '';
+
   if (style === 'safe') {
     toast.style.backgroundColor = '#064E3B';
     toast.style.color = '#34D399';
     toast.style.border = '1px solid #059669';
-    toast.innerHTML = `<span style="font-size:16px;">✓</span> <div><div>${title}</div><div style="font-size:11px;font-weight:400;color:#A7F3D0;">${text}</div></div>`;
+    iconSpan.textContent = '✓';
+    textDiv.style.color = '#A7F3D0';
   } else if (style === 'not_secure') {
     toast.style.backgroundColor = '#78350F';
     toast.style.color = '#FBBF24';
     toast.style.border = '1px solid #D97706';
-    toast.innerHTML = `<span style="font-size:16px;">⚠</span> <div><div>${title}</div><div style="font-size:11px;font-weight:400;color:#FDE68A;">${text}</div></div>`;
+    iconSpan.textContent = '⚠';
+    textDiv.style.color = '#FDE68A';
   } else if (style === 'suspicious') {
     toast.style.backgroundColor = '#7C2D12';
     toast.style.color = '#FB923C';
     toast.style.border = '1px solid #EA580C';
-    toast.innerHTML = `<span style="font-size:16px;">⚠</span> <div><div>${title}</div><div style="font-size:11px;font-weight:400;color:#FFEDD5;">${text}</div></div>`;
+    iconSpan.textContent = '⚠';
+    textDiv.style.color = '#FFEDD5';
   }
+
+  contentWrap.appendChild(titleDiv);
+  contentWrap.appendChild(textDiv);
+  toast.appendChild(iconSpan);
+  toast.appendChild(contentWrap);
 
   document.body.appendChild(toast);
 
