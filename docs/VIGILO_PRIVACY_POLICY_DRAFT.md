@@ -1,4 +1,4 @@
-# VIGILO Privacy Policy
+# VIGILO Privacy Policy---
 
 
 **Effective Date:** 23 December 2026
