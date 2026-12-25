@@ -85,3 +85,11 @@ extension/dist/
 # Exports & Temporary AI Reports
 scratch/
 *.json.bak
+*.pdf
+release/
+vigilo-openapi.json
+vigilo-persistence-search.txt
+
+# Internal Audit & ML Report Docs (keep Privacy Policy tracked)
+docs/*
+!docs/VIGILO_PRIVACY_POLICY_DRAFT.md
